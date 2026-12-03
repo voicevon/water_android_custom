@@ -1,9 +1,10 @@
 package com.water.von.ui.screens
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,53 +18,63 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.water.von.data.LogEntry
+import com.water.von.ui.viewmodel.ChannelMonitorUiState
+import com.water.von.ui.viewmodel.CountdownSpec
+import com.water.von.ui.viewmodel.FocusDecision
 import com.water.von.ui.viewmodel.MonitorViewModel
 import java.io.File
 
 /**
- * 重定义后的主监控页面 MonitorScreen
- * 呈现三段式核心监控：上部管道流、中部起伏折线步骤条、下部图像快照
+ * 主监控页面 MonitorScreen
+ * 三段式核心监控：
+ * 1. 上部：3 路独立药液卡片（支持多路同时高亮与并发独立总进度条，点击临时插队查看 10 秒）
+ * 2. 中部：10 步采样流程折线步骤条（多路活跃时 3 秒自动轮播）与当前聚焦通道的泵/延时倒计时
+ * 3. 下部：污水图像快照
  */
 @Composable
 fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
-    val systemStatus by viewModel.systemStatus.collectAsState()
-    val systemInfo by viewModel.systemInfo.collectAsState()
-    val log1 by viewModel.latestLogChannel1.collectAsState()
-    val log2 by viewModel.latestLogChannel2.collectAsState()
-    val log3 by viewModel.latestLogChannel3.collectAsState()
+    val channelsState by viewModel.channelsUiState.collectAsState()
+    val focusDecision by viewModel.focusDecision.collectAsState()
+    val hasReceivedData by viewModel.hasReceivedData.collectAsState()
     val photoPath by viewModel.latestPhotoPath.collectAsState()
     val isTakingPhoto by viewModel.isTakingPhoto.collectAsState()
 
-    val pipe1HasWater by viewModel.pipe1HasWater.collectAsState()
-    val pipe2HasWater by viewModel.pipe2HasWater.collectAsState()
-    val pipe3HasWater by viewModel.pipe3HasWater.collectAsState()
-    val currentStatusIndex by viewModel.currentStatusIndex.collectAsState()
-    val currentSensorId by viewModel.currentSensorId.collectAsState()
-
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var displayFile by remember { mutableStateOf<File?>(null) }
-    
+
     LaunchedEffect(Unit) {
         viewModel.refreshBrokerUrl()
+    }
+
+    // 手机息屏唤醒 / 切回前台时，立即按单调时钟重算全部通道进度条并刷新界面
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onResumeRefresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(photoPath) {
@@ -81,6 +92,8 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
 
     val scrollState = rememberScrollState()
     var showImagePreview by remember { mutableStateOf(false) }
+    val focusedChannel = channelsState[focusDecision.focusedChannelId]
+        ?: ChannelMonitorUiState(id = 1, name = "次氯酸钠")
 
     Column(
         modifier = Modifier
@@ -89,59 +102,37 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
             .verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. 上部分：三个药液管道水流监视卡片（置顶第一栏，无网关连接条）
+        // 1. 上部分：3 路独立药液管道监视卡片与并发总进度条
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                PipeCard(
-                    name = "次氯酸钠",
-                    hasWater = pipe1HasWater,
-                    latestMsg = log1?.message ?: "暂无消息",
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (currentSensorId == 1) {
-                    TotalSamplingProgressBar(viewModel)
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                PipeCard(
-                    name = "碳源",
-                    hasWater = pipe2HasWater,
-                    latestMsg = log2?.message ?: "暂无消息",
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (currentSensorId == 2) {
-                    TotalSamplingProgressBar(viewModel)
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                PipeCard(
-                    name = "铁盐",
-                    hasWater = pipe3HasWater,
-                    latestMsg = log3?.message ?: "暂无消息",
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (currentSensorId == 3) {
-                    TotalSamplingProgressBar(viewModel)
+            for (channelId in 1..3) {
+                val ch = channelsState[channelId]
+                    ?: ChannelMonitorUiState(id = channelId, name = MonitorViewModel.CHANNEL_NAMES[channelId] ?: "通道$channelId")
+                val isFocused = focusDecision.focusedChannelId == channelId && (ch.active || focusDecision.pinRemainingSec > 0)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    PipeCard(
+                        channel = ch,
+                        isFocused = isFocused,
+                        onClick = { viewModel.onCardClicked(channelId) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (ch.active && ch.countdown.totalMax > 0) {
+                        TotalSamplingProgressBar(ch.countdown)
+                    }
                 }
             }
         }
 
-        // 2. 中部分：10步采样流程折线步骤条与内置实时进度条
+        // 2. 中部分：10步采样流程折线步骤条（支持多路 3 秒自动轮播 & 点击插队 10 秒）
         StepProgressBar(
-            currentIndex = currentStatusIndex,
-            viewModel = viewModel
+            channel = focusedChannel,
+            focusDecision = focusDecision,
+            hasReceivedData = hasReceivedData
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -319,50 +310,85 @@ fun PhotoPlaceholder(onTakePhoto: () -> Unit, isTakingPhoto: Boolean) {
 
 @Composable
 fun PipeCard(
-    name: String,
-    hasWater: Boolean,
-    latestMsg: String,
+    channel: ChannelMonitorUiState,
+    isFocused: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val backgroundColor = if (hasWater) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-    val strokeColor = if (hasWater) MaterialTheme.colorScheme.primary else Color.Transparent
-    val pipeColor = if (hasWater) Color(0xFF2196F3) else Color.Gray
+    val isActive = channel.active
+    val backgroundColor = if (isActive) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    }
+    val borderStroke = when {
+        isFocused -> BorderStroke(2.dp, Color(0xFFFF9800))
+        isActive -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        else -> null
+    }
+    val pipeColor = when {
+        channel.pumpOn -> Color(0xFFFFB300)
+        channel.detected -> Color(0xFF2196F3)
+        isActive -> MaterialTheme.colorScheme.primary
+        else -> Color.Gray
+    }
 
     Card(
         modifier = modifier
             .padding(2.dp)
-            .aspectRatio(1f),
+            .aspectRatio(1f)
+            .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = backgroundColor),
-        border = if (hasWater) BorderStroke(1.5.dp, strokeColor) else null,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        border = borderStroke,
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 4.dp else 2.dp)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp, horizontal = 4.dp),
+                .fillMaxSize()
+                .padding(vertical = 6.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // 水流/管道示意圆形图
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(pipeColor.copy(alpha = 0.15f)),
+                    .background(pipeColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (hasWater) "💧" else "⚪",
-                    fontSize = 18.sp
+                    text = when {
+                        channel.pumpOn -> "⚡"
+                        channel.detected -> "💧"
+                        isActive -> "⏳"
+                        else -> "⚪"
+                    },
+                    fontSize = 17.sp
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = name,
+                text = channel.name,
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (hasWater) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = when {
+                    channel.pumpOn -> "抽样中"
+                    channel.detected -> "有水"
+                    isActive -> "无水·阶段${channel.stage}"
+                    else -> "空闲"
+                },
+                fontSize = 9.sp,
+                color = when {
+                    channel.pumpOn -> Color(0xFFE65100)
+                    channel.detected -> Color(0xFF1976D2)
+                    isActive -> MaterialTheme.colorScheme.primary
+                    else -> Color.Gray
+                },
                 maxLines = 1
             )
         }
@@ -371,12 +397,14 @@ fun PipeCard(
 
 @Composable
 fun StepProgressBar(
-    currentIndex: Int,
-    viewModel: MonitorViewModel
+    channel: ChannelMonitorUiState,
+    focusDecision: FocusDecision,
+    hasReceivedData: Boolean
 ) {
     val steps = listOf("空闲", "待稳", "取头样", "延时", "取中样", "延时", "取尾样", "延时", "排空", "结束")
     val yOffsets = listOf(150.dp, 100.dp, 50.dp, 100.dp, 50.dp, 100.dp, 50.dp, 100.dp, 50.dp, 150.dp)
 
+    val currentIndex = if (hasReceivedData) channel.stageIndex else -1
     val density = LocalDensity.current
     val activeColor = MaterialTheme.colorScheme.primary
     val inactiveColor = Color.LightGray.copy(alpha = 0.5f)
@@ -390,13 +418,43 @@ fun StepProgressBar(
             modifier = Modifier.padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val currentSensorId by viewModel.currentSensorId.collectAsState()
-            if (currentSensorId != -1) {
-                val pumpMax by viewModel.pumpWorkTimeMax.collectAsState()
-                if (pumpMax > 0) {
-                    PumpProgressBar(viewModel)
-                    Spacer(modifier = Modifier.height(8.dp))
+            // 当前聚焦通道标题与轮播/锁定提示
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (hasReceivedData) "${channel.name} · ${channel.remark}" else "等待设备状态同步...",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                when {
+                    focusDecision.pinRemainingSec > 0 -> {
+                        Text(
+                            text = "已锁定 ${focusDecision.pinRemainingSec}s",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFE65100)
+                        )
+                    }
+                    focusDecision.isAutoRotating -> {
+                        Text(
+                            text = "多路 3s 轮播中",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (hasReceivedData && channel.countdown.pumpMax > 0) {
+                PumpProgressBar(channel.countdown)
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
             BoxWithConstraints(
@@ -406,7 +464,7 @@ fun StepProgressBar(
             ) {
                 val widthPx = constraints.maxWidth
                 val widthDp = with(density) { widthPx.toDp() }
-                
+
                 val stepCount = steps.size
                 val stepWidth = widthDp / stepCount
                 val nodeRadius = 14.dp
@@ -520,23 +578,20 @@ fun StepProgressBar(
                 }
             }
 
-            if (currentSensorId != -1) {
-                val restMax by viewModel.restTimeMax.collectAsState()
-                if (restMax > 0) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RestProgressBar(viewModel, currentIndex)
-                }
+            if (hasReceivedData && channel.countdown.restMax > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                RestProgressBar(channel.countdown)
             }
         }
     }
 }
 
 @Composable
-fun TotalSamplingProgressBar(viewModel: MonitorViewModel) {
-    val totalMax by viewModel.totalSamplingTimeMax.collectAsState()
-    val totalRemaining by viewModel.totalSamplingTimeRemaining.collectAsState()
+fun TotalSamplingProgressBar(countdown: CountdownSpec) {
+    val totalMax = countdown.totalMax
+    val totalRemaining = countdown.totalRemaining
     if (totalMax > 0) {
-        val progress = if (totalMax > 0) totalRemaining.toFloat() / totalMax else 0f
+        val progress = totalRemaining.toFloat() / totalMax
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -564,11 +619,11 @@ fun TotalSamplingProgressBar(viewModel: MonitorViewModel) {
 }
 
 @Composable
-fun PumpProgressBar(viewModel: MonitorViewModel) {
-    val pumpMax by viewModel.pumpWorkTimeMax.collectAsState()
-    val pumpRemaining by viewModel.pumpWorkTimeRemaining.collectAsState()
+fun PumpProgressBar(countdown: CountdownSpec) {
+    val pumpMax = countdown.pumpMax
+    val pumpRemaining = countdown.pumpRemaining
     if (pumpMax > 0) {
-        val progress = if (pumpMax > 0) pumpRemaining.toFloat() / pumpMax else 0f
+        val progress = pumpRemaining.toFloat() / pumpMax
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -594,11 +649,11 @@ fun PumpProgressBar(viewModel: MonitorViewModel) {
 }
 
 @Composable
-fun RestProgressBar(viewModel: MonitorViewModel, currentStatusIndex: Int) {
-    val restMax by viewModel.restTimeMax.collectAsState()
-    val restRemaining by viewModel.restTimeRemaining.collectAsState()
+fun RestProgressBar(countdown: CountdownSpec) {
+    val restMax = countdown.restMax
+    val restRemaining = countdown.restRemaining
     if (restMax > 0) {
-        val progress = if (restMax > 0) restRemaining.toFloat() / restMax else 0f
+        val progress = restRemaining.toFloat() / restMax
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally

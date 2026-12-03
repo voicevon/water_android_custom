@@ -13,17 +13,18 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.water.von.MainActivity
 import com.water.von.data.AppPreferences
 import com.water.von.data.AppStateRepository
 import com.water.von.data.LogManager
-import com.water.von.data.StateUpdateEvent
 import com.water.von.receiver.MqttHeartbeatReceiver
 import com.water.von.utils.MqttTopics
 import com.water.von.utils.PhotoDedupDecision
 import com.water.von.utils.PhotoDeduplicator
+import com.water.von.utils.RelayStatusParser
 import com.water.von.utils.SavedPhotoMeta
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,7 @@ class MqttService : Service() {
     private var reconnectDelay = 2000L
     private var reconnectJob: Job? = null
     private val photoMutex = Mutex()
+    private val lastChannelStages = mutableMapOf<Int, Int>()
 
     override fun onCreate() {
         super.onCreate()
@@ -259,7 +261,6 @@ class MqttService : Service() {
             mqttClient?.subscribe(MqttTopics.SYSTEM_STATUS, 1)
             mqttClient?.subscribe(MqttTopics.SYSTEM_INFO, 1)
             mqttClient?.subscribe(MqttTopics.PHOTO_WILDCARD, 1)
-            mqttClient?.subscribe(MqttTopics.SYSTEM_STATE, 1)
             mqttClient?.subscribe(MqttTopics.ALARM_TOPIC, 1)
             Log.i(TAG, "已成功订阅监控主题队列")
         } catch (e: Exception) {
@@ -297,10 +298,9 @@ class MqttService : Service() {
     private fun handleIncomingMessage(topic: String, message: MqttMessage) {
         val payloadBytes = message.payload
         when {
-            topic == MqttTopics.SYSTEM_STATUS -> AppStateRepository.setSystemStatus(String(payloadBytes, Charsets.UTF_8))
+            topic == MqttTopics.SYSTEM_STATUS -> handleSystemStatusMessage(payloadBytes)
             topic == MqttTopics.SYSTEM_INFO -> AppStateRepository.setSystemInfo(String(payloadBytes, Charsets.UTF_8))
             topic.startsWith("water/photo/status/") -> handlePhotoMessage(topic, payloadBytes)
-            topic == MqttTopics.SYSTEM_STATE -> handleSystemStateMessage(payloadBytes)
             topic == MqttTopics.ALARM_TOPIC -> handleRetainedAlarmMessage(payloadBytes)
         }
     }
@@ -311,15 +311,16 @@ class MqttService : Service() {
         lastPhotoRefreshMs = now
 
         if (isConnecting) {
-            Log.i(TAG, "[前台刷新] MQTT 正在连接中，等待连接完成后自动拉取 Retained 照片")
+            Log.i(TAG, "[前台刷新] MQTT 正在连接中，等待连接完成后自动拉取 Retained 状态与照片")
             return
         }
 
         val client = mqttClient
         if (client?.isConnected == true) {
             try {
+                client.subscribe(MqttTopics.SYSTEM_STATUS, 1)
                 client.subscribe(MqttTopics.PHOTO_WILDCARD, 1)
-                Log.i(TAG, "[前台刷新] 已重新订阅照片主题，等待 Broker 下发最新 Retained 照片")
+                Log.i(TAG, "[前台刷新] 已重新订阅系统状态与照片主题，等待 Broker 下发最新 Retained 快照")
             } catch (e: Exception) {
                 Log.w(TAG, "[前台刷新] 重新订阅失败（可能半开假在线），立即触发重连: ${e.message}")
                 shouldReconnect = true
@@ -368,28 +369,26 @@ class MqttService : Service() {
         }
     }
 
-    private fun handleSystemStateMessage(payloadBytes: ByteArray) {
-        try {
-            val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
-            val sensorId = json.optInt("sensorId", 1)
-            val stage = json.optInt("stage", -1)
-            val remark = json.optString("remark", "")
-            val duration = json.optDouble("duration", 0.0).toFloat()
-            val pumpTime = json.optInt("pumpTime", 0)
-            val uptime = json.optLong("uptime", 0L)
-            val stageStartSec = json.optLong("stageStartSec", 0L)
+    private fun handleSystemStatusMessage(payloadBytes: ByteArray) {
+        val raw = String(payloadBytes, Charsets.UTF_8)
+        AppStateRepository.setSystemStatus(raw)
+        val snapshot = RelayStatusParser.parse(raw, SystemClock.elapsedRealtime())
+        if (snapshot == null) {
+            Log.e(TAG, "解析 SYSTEM_STATUS JSON 失败")
+            return
+        }
+        AppStateRepository.setRelaySnapshot(snapshot)
 
-            if (stage != -1) {
-                val elapsed = (uptime - stageStartSec).toInt().coerceAtLeast(0)
-                val waterStateText = if (stage in 2..9) "有水" else "无水"
-                val msgText = "通道${sensorId}检测到${waterStateText}，状态跳转：${remark}"
-                val logEntry = logManager.writeLog(channel = sensorId, level = "INFO", message = msgText)
-                AppStateRepository.updateChannelLog(sensorId, logEntry)
-                AppStateRepository.setStateUpdate(StateUpdateEvent(sensorId, stage, duration, pumpTime, elapsed))
-                AppStateRepository.setSystemStatus(stage.toString())
+        for (channelId in 1..3) {
+            val ch = snapshot.channels[channelId] ?: continue
+            val prevStage = lastChannelStages[channelId]
+            if (prevStage != ch.stage) {
+                lastChannelStages[channelId] = ch.stage
+                val waterStateText = if (ch.detected) "有水" else "无水"
+                val msgText = "通道${ch.id}（${waterStateText}）状态跳转：${ch.remark}"
+                val logEntry = logManager.writeLog(channel = ch.id, level = "INFO", message = msgText)
+                AppStateRepository.updateChannelLog(ch.id, logEntry)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "解析 SYSTEM_STATE JSON 失败: ${e.message}")
         }
     }
 

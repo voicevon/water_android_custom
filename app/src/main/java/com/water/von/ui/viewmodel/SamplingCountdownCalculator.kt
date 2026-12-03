@@ -1,5 +1,7 @@
 package com.water.von.ui.viewmodel
 
+import com.water.von.data.RelayChannelSnapshot
+
 data class CountdownSpec(
     val pumpMax: Int = 0,
     val pumpRemaining: Int = 0,
@@ -15,7 +17,13 @@ data class CountdownSpec(
  */
 object SamplingCountdownCalculator {
 
-    fun calculate(stage: Int, durationMinutes: Float, pumpTimeSec: Int, elapsedSec: Int): CountdownSpec {
+    fun calculate(
+        stage: Int,
+        durationMinutes: Float,
+        pumpTimeSec: Int,
+        elapsedSec: Int,
+        restTimeSecOverride: Int? = null
+    ): CountdownSpec {
         val safeElapsed = elapsedSec.coerceAtLeast(0)
         val safePump = pumpTimeSec.coerceAtLeast(0)
 
@@ -26,9 +34,10 @@ object SamplingCountdownCalculator {
             pumpRemaining = (safePump - safeElapsed).coerceAtLeast(0)
         }
 
-        val midRestSec = (((durationMinutes * 60f * 0.75f - 180f) - safePump * 3f) / 2f)
-            .toInt()
-            .coerceAtLeast(0)
+        val midRestSec = restTimeSecOverride?.coerceAtLeast(0)
+            ?: (((durationMinutes * 60f * 0.75f - 180f) - safePump * 3f) / 2f)
+                .toInt()
+                .coerceAtLeast(0)
 
         var restMax = 0
         var restRemaining = 0
@@ -69,6 +78,38 @@ object SamplingCountdownCalculator {
             allowNegativeRest = allowNegativeRest,
             totalMax = totalMax,
             totalRemaining = totalRemaining
+        )
+    }
+
+    /**
+     * 基于 Relay 上报的相对时间戳（uptimeSeconds / stageStartSec / dryElapsedSec）
+     * 与手机本地经过的单调时间差（localDeltaSec）实时重算指定通道的进度。
+     */
+    fun calculateFromChannel(
+        channel: RelayChannelSnapshot,
+        uptimeSeconds: Long,
+        localDeltaSec: Int
+    ): CountdownSpec {
+        val safeDelta = localDeltaSec.coerceAtLeast(0)
+        val stageElapsed = if (channel.stage == 8) {
+            if (channel.detected) 0 else channel.dryElapsedSec + safeDelta
+        } else {
+            val baseElapsed = (uptimeSeconds - channel.stageStartSec).coerceAtLeast(0L).toInt()
+            baseElapsed + safeDelta
+        }
+
+        val restOverride = if (channel.restTimeSec > 0 || channel.expectedDurSec == 0) {
+            channel.restTimeSec
+        } else {
+            null
+        }
+
+        return calculate(
+            stage = channel.stage,
+            durationMinutes = channel.expectedDurSec / 60f,
+            pumpTimeSec = channel.pumpWorkSec,
+            elapsedSec = stageElapsed,
+            restTimeSecOverride = restOverride
         )
     }
 }
