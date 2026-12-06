@@ -27,8 +27,7 @@ data class StationConfig(
     val englishName: String = "home",
     val chineseName: String = "工厂之家",
     val showNotificationPopup: Boolean = true,
-    val useNotificationSound: Boolean = true,
-    val useGpsPositioning: Boolean = true
+    val useNotificationSound: Boolean = true
 )
 
 data class RelaySamplingParams(
@@ -83,37 +82,21 @@ class AppPreferences private constructor(private val appContext: Context) {
         clientId = securePrefs.getString("client_id", "") ?: ""
     )
 
-    fun saveMqttBrokerConfig(config: MqttBrokerConfig) {
-        securePrefs.edit().apply {
-            putString("broker_ip", config.brokerIp.trim())
-            putInt("broker_port", config.brokerPort.coerceIn(1, 65535))
-            putString("username", config.username)
-            putString("password", config.password)
-            putString("client_id", config.clientId.trim())
-            apply()
-        }
-    }
-
     // ── 站点与通知配置 ────────────────────────────────────────────
 
     fun getStationConfig(): StationConfig = StationConfig(
         englishName = debugPrefs.getString("prefix_name", "home") ?: "home",
         chineseName = debugPrefs.getString("station_chinese_name", "工厂之家") ?: "工厂之家",
         showNotificationPopup = debugPrefs.getBoolean("show_notification_popup", true),
-        useNotificationSound = debugPrefs.getBoolean("use_notification_sound", true),
-        useGpsPositioning = debugPrefs.getBoolean("use_gps_positioning", true)
+        useNotificationSound = debugPrefs.getBoolean("use_notification_sound", true)
     )
 
-    fun saveStationConfig(config: StationConfig, clearMqttDebugging: Boolean = false) {
+    fun saveStationConfig(config: StationConfig) {
         debugPrefs.edit().apply {
             putString("prefix_name", config.englishName.trim().ifEmpty { "home" })
             putString("station_chinese_name", config.chineseName.trim().ifEmpty { "工厂之家" })
             putBoolean("show_notification_popup", config.showNotificationPopup)
             putBoolean("use_notification_sound", config.useNotificationSound)
-            putBoolean("use_gps_positioning", config.useGpsPositioning)
-            if (clearMqttDebugging) {
-                putBoolean("mqtt_debugging_active", false)
-            }
             apply()
         }
     }
@@ -124,44 +107,17 @@ class AppPreferences private constructor(private val appContext: Context) {
     fun isNotificationSoundEnabled(): Boolean =
         debugPrefs.getBoolean("use_notification_sound", true)
 
-    fun isGpsPositioningEnabled(): Boolean =
-        debugPrefs.getBoolean("use_gps_positioning", true)
-
-    // ── 热脉冲 MQTT 调试状态 ──────────────────────────────────────
-
-    fun isMqttDebuggingActive(): Boolean =
-        debugPrefs.getBoolean("mqtt_debugging_active", false)
-
-    fun getActiveSensorPrefix(defaultPrefix: String): String =
-        debugPrefs.getString("active_sensor_prefix", defaultPrefix) ?: defaultPrefix
-
-    fun getMqttDebugInterval(): Int =
-        debugPrefs.getInt("mqtt_debug_interval", 1)
-
-    fun setMqttDebugInterval(intervalSec: Int) {
-        debugPrefs.edit().putInt("mqtt_debug_interval", intervalSec).apply()
-    }
-
-    fun saveMqttDebuggingState(active: Boolean, prefix: String?, intervalSec: Int? = null) {
-        debugPrefs.edit().apply {
-            putBoolean("mqtt_debugging_active", active)
-            putString("active_sensor_prefix", prefix)
-            if (intervalSec != null) putInt("mqtt_debug_interval", intervalSec)
-            apply()
-        }
-    }
-
     // ── 继电器采样参数（卸载时长 + 水泵时长）────────────────────────
 
     fun getRelaySamplingParams(): RelaySamplingParams {
         val d1 = stationPrefs.getInt("duration_ch1", 90).coerceIn(RelaySamplingParams.MIN_DURATION_MIN, RelaySamplingParams.MAX_DURATION_MIN)
         val d2 = stationPrefs.getInt("duration_ch2", 120).coerceIn(RelaySamplingParams.MIN_DURATION_MIN, RelaySamplingParams.MAX_DURATION_MIN)
         val d3 = stationPrefs.getInt("duration_ch3", 40).coerceIn(RelaySamplingParams.MIN_DURATION_MIN, RelaySamplingParams.MAX_DURATION_MIN)
-        val p1 = stationPrefs.getInt("pump_time_ch1", stationPrefs.getInt("channel1_time", 10))
+        val p1 = stationPrefs.getInt("pump_time_ch1", 10)
             .coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC)
-        val p2 = stationPrefs.getInt("pump_time_ch2", stationPrefs.getInt("channel2_time", 10))
+        val p2 = stationPrefs.getInt("pump_time_ch2", 10)
             .coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC)
-        val p3 = stationPrefs.getInt("pump_time_ch3", stationPrefs.getInt("channel3_time", 10))
+        val p3 = stationPrefs.getInt("pump_time_ch3", 10)
             .coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC)
         return RelaySamplingParams(
             durationMinutes = listOf(d1, d2, d3),

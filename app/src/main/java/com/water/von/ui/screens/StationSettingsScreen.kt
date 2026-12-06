@@ -36,7 +36,7 @@ fun StationSettingsScreen(viewModel: StationSettingsViewModel = viewModel()) {
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "站点本地配置",
+            text = "站点名称",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary
@@ -98,7 +98,7 @@ fun StationSettingsScreen(viewModel: StationSettingsViewModel = viewModel()) {
         Button(
             onClick = {
                 viewModel.save()
-                Toast.makeText(context, "本地配置已保存，立即生效", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "配置已保存，立即生效", Toast.LENGTH_SHORT).show()
             },
             modifier = Modifier
                 .fillMaxWidth()

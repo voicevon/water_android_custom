@@ -47,4 +47,26 @@ class SamplingCountdownCalculatorTest {
         assertEquals(15, spec.pumpRemaining)
         assertEquals(15, spec.totalRemaining)
     }
+
+    @Test
+    fun nonNegativeStages_clampRestRemainingToZero() {
+        val s2 = SamplingCountdownCalculator.calculate(stage = 2, durationMinutes = 90f, pumpTimeSec = 10, elapsedSec = 250)
+        assertFalse(s2.allowNegativeRest)
+        assertEquals(0, s2.restRemaining)
+
+        val s4 = SamplingCountdownCalculator.calculate(stage = 4, durationMinutes = 90f, pumpTimeSec = 10, elapsedSec = 5000)
+        assertFalse(s4.allowNegativeRest)
+        assertEquals(0, s4.restRemaining)
+    }
+
+    @Test
+    fun formatMinutes_preventsRemainingExceedingMaxAndFormatsOverdue() {
+        assertEquals(71, SamplingCountdownCalculator.formatMinutes(4240))
+        assertEquals(71, SamplingCountdownCalculator.formatMinutes(4201))
+        assertEquals(44, SamplingCountdownCalculator.formatMinutes(2595))
+        assertEquals(0, SamplingCountdownCalculator.formatMinutes(0))
+        assertEquals(-1, SamplingCountdownCalculator.formatMinutes(-20))
+        assertEquals(-1, SamplingCountdownCalculator.formatMinutes(-60))
+        assertEquals(-2, SamplingCountdownCalculator.formatMinutes(-61))
+    }
 }

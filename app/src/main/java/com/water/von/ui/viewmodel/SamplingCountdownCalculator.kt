@@ -49,8 +49,9 @@ object SamplingCountdownCalculator {
                 10 -> 600
                 else -> midRestSec
             }
-            restRemaining = restMax - safeElapsed
             allowNegativeRest = (stage == 8 || stage == 10)
+            val rawRestRemaining = restMax - safeElapsed
+            restRemaining = if (allowNegativeRest) rawRestRemaining else rawRestRemaining.coerceAtLeast(0)
         }
 
         var totalMax = 0
@@ -111,5 +112,18 @@ object SamplingCountdownCalculator {
             elapsedSec = stageElapsed,
             restTimeSecOverride = restOverride
         )
+    }
+
+    /**
+     * 统一倒计时分钟取整：
+     * - 非负秒数：向上取整 (sec + 59) / 60，保证“剩余分钟 <= 总计分钟”
+     * - 负秒数（允许超时的 Stage 8/10）：向下取整，-1..-60s 显示 -1分，不以 0分 掩盖超时
+     */
+    fun formatMinutes(seconds: Int): Int {
+        return if (seconds >= 0) {
+            (seconds + 59) / 60
+        } else {
+            Math.floorDiv(seconds, 60)
+        }
     }
 }

@@ -38,10 +38,10 @@ class StationSettingsViewModel(application: Application) : AndroidViewModel(appl
         _config.value = normalized
 
         val oldEng = AppStateRepository.stationEnglishName.value
-        prefs.saveStationConfig(normalized, clearMqttDebugging = false)
+        prefs.saveStationConfig(normalized)
         AppStateRepository.setStationNames(sanitizedEng, sanitizedCh)
         if (oldEng != sanitizedEng) {
-            AppStateRepository.setLatestPhotoPath(null)
+            AppStateRepository.resetForStationSwitch()
             MqttBus.sendCommand(MqttCommand.Reconnect)
         }
     }

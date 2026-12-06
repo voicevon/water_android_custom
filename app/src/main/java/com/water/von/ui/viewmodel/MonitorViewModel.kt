@@ -129,17 +129,16 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     private val prefs = AppPreferences.getInstance(application)
     private val focusController = ActiveChannelFocusController()
 
-    private val _brokerUrlFlow = MutableStateFlow(prefs.getMqttBrokerConfig().brokerUrlDisplay)
-    val brokerUrlFlow: StateFlow<String> = _brokerUrlFlow.asStateFlow()
-
-    fun refreshBrokerUrl() {
-        _brokerUrlFlow.value = prefs.getMqttBrokerConfig().brokerUrlDisplay
-    }
-
     val isConnected: StateFlow<Boolean> = AppStateRepository.isConnected
+    val stationEnglishName: StateFlow<String> = AppStateRepository.stationEnglishName
     val latestPhotoPath = AppStateRepository.latestPhotoPath
 
-    val isTakingPhoto = MutableStateFlow(false)
+    private val _isTakingPhoto = MutableStateFlow(false)
+    val isTakingPhoto: StateFlow<Boolean> = _isTakingPhoto.asStateFlow()
+
+    private val _photoReloadVersion = MutableStateFlow(0L)
+    val photoReloadVersion: StateFlow<Long> = _photoReloadVersion.asStateFlow()
+
     private var timeoutJob: Job? = null
 
     private val _channelsUiState = MutableStateFlow(defaultUiChannels())
@@ -153,25 +152,16 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            AppStateRepository.latestPhotoPath.collect { path ->
-                if (path != null) {
-                    isTakingPhoto.value = false
-                    timeoutJob?.cancel()
-                }
+            AppStateRepository.photoArrivedEvent.collect {
+                _isTakingPhoto.value = false
+                timeoutJob?.cancel()
+                _photoReloadVersion.value += 1L
             }
         }
 
         viewModelScope.launch {
             AppStateRepository.relaySnapshot.collect { snapshot ->
                 recomputeNow(snapshot, SystemClock.elapsedRealtime())
-            }
-        }
-
-        // 单一 1 秒节拍器：每秒依据单调时钟重算全部 3 路进度条并驱动 3 秒轮播
-        viewModelScope.launch {
-            while (isActive) {
-                delay(1000L)
-                recomputeNow(AppStateRepository.relaySnapshot.value, SystemClock.elapsedRealtime())
             }
         }
     }
@@ -232,9 +222,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _focusDecision.value = focusController.evaluate(activeIds, nowElapsedMs)
     }
 
-    fun takePhoto() {
-        if (isTakingPhoto.value) return
-        isTakingPhoto.value = true
+    fun takePhoto(): Boolean {
+        if (!isConnected.value || _isTakingPhoto.value) return false
+        _isTakingPhoto.value = true
 
         val jsonPayload = JSONObject().apply {
             put("site_name", AppStateRepository.stationEnglishName.value)
@@ -245,8 +235,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         timeoutJob?.cancel()
         timeoutJob = viewModelScope.launch {
             delay(15_000L)
-            if (isTakingPhoto.value) isTakingPhoto.value = false
+            if (_isTakingPhoto.value) _isTakingPhoto.value = false
         }
+        return true
     }
 
     private fun defaultUiChannels(): Map<Int, ChannelMonitorUiState> = mapOf(

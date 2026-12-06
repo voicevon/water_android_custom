@@ -1,5 +1,6 @@
 package com.water.von.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,7 +24,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -31,14 +31,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.water.von.data.AppPreferences
 import com.water.von.ui.viewmodel.ChannelMonitorUiState
 import com.water.von.ui.viewmodel.CountdownSpec
-import com.water.von.ui.viewmodel.FocusDecision
 import com.water.von.ui.viewmodel.MonitorViewModel
+import com.water.von.ui.viewmodel.SamplingCountdownCalculator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -53,40 +58,48 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
     val channelsState by viewModel.channelsUiState.collectAsState()
     val focusDecision by viewModel.focusDecision.collectAsState()
     val hasReceivedData by viewModel.hasReceivedData.collectAsState()
+    val isConnected by viewModel.isConnected.collectAsState()
+    val stationEnglishName by viewModel.stationEnglishName.collectAsState()
     val photoPath by viewModel.latestPhotoPath.collectAsState()
+    val photoReloadVersion by viewModel.photoReloadVersion.collectAsState()
     val isTakingPhoto by viewModel.isTakingPhoto.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var displayFile by remember { mutableStateOf<File?>(null) }
 
-    LaunchedEffect(Unit) {
-        viewModel.refreshBrokerUrl()
+    fun triggerTakePhoto() {
+        if (!viewModel.takePhoto() && !isConnected) {
+            Toast.makeText(context, "网络未连接，无法拍照", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    // 手机息屏唤醒 / 切回前台时，立即按单调时钟重算全部通道进度条并刷新界面
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+    // 仅在前台 STARTED 阶段驱动 1 秒倒计时刷新，切后台/切页自动停止
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
                 viewModel.onResumeRefresh()
+                delay(1000L)
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
 
-    LaunchedEffect(photoPath) {
-        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-        val imagesDir = File(baseDir, "images")
-        if (photoPath != null) {
-            val imgFile = File(imagesDir, photoPath!!.substringAfter("images/"))
-            if (imgFile.exists()) displayFile = imgFile
-        } else {
-            val latestFile = imagesDir.listFiles { _, name -> name.startsWith("IMG_") && name.endsWith(".jpg") }
-                ?.maxByOrNull { it.lastModified() }
-            displayFile = latestFile
+    LaunchedEffect(photoPath, stationEnglishName, photoReloadVersion) {
+        displayFile = withContext(Dispatchers.IO) {
+            val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
+            val imagesDir = File(baseDir, "images")
+            if (photoPath != null) {
+                val imgFile = File(imagesDir, photoPath!!.substringAfter("images/"))
+                if (imgFile.exists()) imgFile else null
+            } else {
+                val meta = AppPreferences.getInstance(context).getLastPhotoMeta()
+                if (meta != null && meta.station == stationEnglishName) {
+                    val imgFile = File(imagesDir, meta.relativePath.substringAfter("images/"))
+                    if (imgFile.exists()) imgFile else null
+                } else {
+                    null
+                }
+            }
         }
     }
 
@@ -100,7 +113,7 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
             .fillMaxSize()
             .padding(16.dp)
             .verticalScroll(scrollState),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. 上部分：3 路独立药液管道监视卡片与并发总进度条
         Row(
@@ -131,7 +144,6 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
         // 2. 中部分：10步采样流程折线步骤条（支持多路 3 秒自动轮播 & 点击插队 10 秒）
         StepProgressBar(
             channel = focusedChannel,
-            focusDecision = focusDecision,
             hasReceivedData = hasReceivedData
         )
 
@@ -144,66 +156,52 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
                 .height(270.dp),
             elevation = CardDefaults.cardElevation(2.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 if (displayFile != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
+                    val imageRequest = remember(displayFile, photoReloadVersion) {
+                        ImageRequest.Builder(context)
                             .data(displayFile)
+                            .memoryCacheKey("${displayFile!!.absolutePath}_$photoReloadVersion")
                             .crossfade(true)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = imageRequest,
                         contentDescription = "污水监测图像快照",
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
+                            .fillMaxSize()
                             .clickable { showImagePreview = true },
                         contentScale = ContentScale.Crop
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "物理照片回传 (回传时间: ${displayFile!!.name.substringAfter("IMG_").substringBefore(".jpg")})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.Gray,
-                            modifier = Modifier.weight(1f)
+                    Button(
+                        onClick = { triggerTakePhoto() },
+                        enabled = !isTakingPhoto,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .height(32.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.Black.copy(alpha = 0.55f),
+                            disabledContainerColor = Color.Black.copy(alpha = 0.35f)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = { viewModel.takePhoto() },
-                            enabled = !isTakingPhoto,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(30.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    ) {
+                        if (isTakingPhoto) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                color = Color.White,
+                                strokeWidth = 1.5.dp
                             )
-                        ) {
-                            if (isTakingPhoto) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    color = Color.White,
-                                    strokeWidth = 1.5.dp
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("拍摄中", fontSize = 10.sp, color = Color.White)
-                            } else {
-                                Text("📷 单次拍照", fontSize = 10.sp, color = Color.White)
-                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("拍摄中", fontSize = 11.sp, color = Color.White)
+                        } else {
+                            Text("📷 单次拍照", fontSize = 11.sp, color = Color.White)
                         }
                     }
                 } else {
                     PhotoPlaceholder(
-                        onTakePhoto = { viewModel.takePhoto() },
+                        onTakePhoto = { triggerTakePhoto() },
                         isTakingPhoto = isTakingPhoto
                     )
                 }
@@ -266,23 +264,10 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
 
 @Composable
 fun PhotoPlaceholder(onTakePhoto: () -> Unit, isTakingPhoto: Boolean) {
-    Column(
+    Box(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "📷 污水图像快照监视",
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.Gray
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "现场采样泵启动时，自动触发回传照片",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.LightGray
-        )
-        Spacer(modifier = Modifier.height(16.dp))
         Button(
             onClick = onTakePhoto,
             enabled = !isTakingPhoto,
@@ -300,9 +285,9 @@ fun PhotoPlaceholder(onTakePhoto: () -> Unit, isTakingPhoto: Boolean) {
                     strokeWidth = 2.dp
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("正在拍摄...", fontSize = 11.sp, color = Color.White)
+                Text("拍摄中", fontSize = 11.sp, color = Color.White)
             } else {
-                Text("📷 远程拍照", fontSize = 11.sp, color = Color.White)
+                Text("📷 单次拍照", fontSize = 11.sp, color = Color.White)
             }
         }
     }
@@ -398,7 +383,6 @@ fun PipeCard(
 @Composable
 fun StepProgressBar(
     channel: ChannelMonitorUiState,
-    focusDecision: FocusDecision,
     hasReceivedData: Boolean
 ) {
     val steps = listOf("空闲", "待稳", "取头样", "延时", "取中样", "延时", "取尾样", "延时", "排空", "结束")
@@ -406,6 +390,7 @@ fun StepProgressBar(
 
     val currentIndex = if (hasReceivedData) channel.stageIndex else -1
     val density = LocalDensity.current
+    val progressRowHeight = with(density) { 18.sp.toDp().coerceAtLeast(20.dp) }
     val activeColor = MaterialTheme.colorScheme.primary
     val inactiveColor = Color.LightGray.copy(alpha = 0.5f)
 
@@ -418,44 +403,22 @@ fun StepProgressBar(
             modifier = Modifier.padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 当前聚焦通道标题与轮播/锁定提示
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (hasReceivedData) "${channel.name} · ${channel.remark}" else "等待设备状态同步...",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                when {
-                    focusDecision.pinRemainingSec > 0 -> {
-                        Text(
-                            text = "已锁定 ${focusDecision.pinRemainingSec}s",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFE65100)
-                        )
-                    }
-                    focusDecision.isAutoRotating -> {
-                        Text(
-                            text = "多路 3s 轮播中",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
             if (hasReceivedData && channel.countdown.pumpMax > 0) {
-                PumpProgressBar(channel.countdown)
-                Spacer(modifier = Modifier.height(8.dp))
+                PumpProgressBar(
+                    countdown = channel.countdown,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(progressRowHeight)
+                )
+            } else {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(progressRowHeight)
+                )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             BoxWithConstraints(
                 modifier = Modifier
@@ -580,7 +543,20 @@ fun StepProgressBar(
 
             if (hasReceivedData && channel.countdown.restMax > 0) {
                 Spacer(modifier = Modifier.height(8.dp))
-                RestProgressBar(channel.countdown)
+                RestProgressBar(
+                    channelName = channel.name,
+                    countdown = channel.countdown,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(progressRowHeight)
+                )
+            } else if (hasReceivedData && channel.countdown.pumpMax > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(progressRowHeight)
+                )
             }
         }
     }
@@ -609,7 +585,7 @@ fun TotalSamplingProgressBar(countdown: CountdownSpec) {
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${(totalRemaining + 59) / 60}分 / ${totalMax / 60}分",
+                text = "${SamplingCountdownCalculator.formatMinutes(totalRemaining)}分 / ${SamplingCountdownCalculator.formatMinutes(totalMax)}分",
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -619,26 +595,31 @@ fun TotalSamplingProgressBar(countdown: CountdownSpec) {
 }
 
 @Composable
-fun PumpProgressBar(countdown: CountdownSpec) {
+fun PumpProgressBar(
+    countdown: CountdownSpec,
+    modifier: Modifier = Modifier
+) {
     val pumpMax = countdown.pumpMax
     val pumpRemaining = countdown.pumpRemaining
     if (pumpMax > 0) {
         val progress = pumpRemaining.toFloat() / pumpMax
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "⚡ ${pumpRemaining}秒 / 共 ${pumpMax}秒",
+                text = "⚡${pumpRemaining}/${pumpMax}秒",
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFFFB300)
+                color = Color(0xFFFFB300),
+                maxLines = 1,
+                softWrap = false
             )
-            Spacer(modifier = Modifier.height(2.dp))
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
                 modifier = Modifier
-                    .fillMaxWidth(0.3f)
+                    .weight(1f)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
                 color = Color(0xFFFFB300),
@@ -649,26 +630,40 @@ fun PumpProgressBar(countdown: CountdownSpec) {
 }
 
 @Composable
-fun RestProgressBar(countdown: CountdownSpec) {
+fun RestProgressBar(
+    channelName: String,
+    countdown: CountdownSpec,
+    modifier: Modifier = Modifier
+) {
     val restMax = countdown.restMax
     val restRemaining = countdown.restRemaining
     if (restMax > 0) {
         val progress = restRemaining.toFloat() / restMax
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "⏳ ${(restRemaining + 59) / 60}分 / 共 ${restMax / 60}分",
+                text = channelName,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${SamplingCountdownCalculator.formatMinutes(restRemaining)}/${SamplingCountdownCalculator.formatMinutes(restMax)}分",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false
+            )
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
                 modifier = Modifier
-                    .fillMaxWidth(0.4f)
+                    .weight(1f)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
                 color = MaterialTheme.colorScheme.primary,

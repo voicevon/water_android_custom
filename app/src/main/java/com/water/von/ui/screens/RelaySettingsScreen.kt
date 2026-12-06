@@ -41,13 +41,10 @@ fun RelaySettingsScreen(viewModel: RelaySettingsViewModel = viewModel()) {
         )
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { padding ->
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -120,8 +117,8 @@ fun RelaySettingsScreen(viewModel: RelaySettingsViewModel = viewModel()) {
                     val sent = viewModel.saveAndPublishAll()
                     scope.launch {
                         snackbarHostState.showSnackbar(
-                            if (sent) "已保存并下发 3 通道采样参数至继电器网关"
-                            else "已保存至本地，但 MQTT 未连接，暂未下发至设备"
+                            if (sent) "已保存并同步至现场设备"
+                            else "已保存至本地，当前网络未连接，暂未同步至设备"
                         )
                     }
                 },
@@ -131,12 +128,17 @@ fun RelaySettingsScreen(viewModel: RelaySettingsViewModel = viewModel()) {
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = if (isConnected) "保存并下发至继电器网关" else "保存至本地（MQTT 未连接）",
+                    text = if (isConnected) "保存并同步至设备" else "保存至本地（网络未连接）",
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 )
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 
