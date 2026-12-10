@@ -3,8 +3,9 @@ package com.water.von.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,10 +21,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -37,14 +40,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.water.von.data.AppPreferences
+import com.water.von.data.RelaySamplingParams
 import com.water.von.ui.viewmodel.ChannelMonitorUiState
 import com.water.von.ui.viewmodel.CountdownSpec
 import com.water.von.ui.viewmodel.MonitorViewModel
 import com.water.von.ui.viewmodel.SamplingCountdownCalculator
+import com.water.von.utils.PhotoActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * 主监控页面 MonitorScreen
@@ -53,6 +60,7 @@ import java.io.File
  * 2. 中部：10 步采样流程折线步骤条（多路活跃时 3 秒自动轮播）与当前聚焦通道的泵/延时倒计时
  * 3. 下部：污水图像快照
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
     val channelsState by viewModel.channelsUiState.collectAsState()
@@ -65,6 +73,8 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
     val isTakingPhoto by viewModel.isTakingPhoto.collectAsState()
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var displayFile by remember { mutableStateOf<File?>(null) }
 
@@ -105,6 +115,8 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
 
     val scrollState = rememberScrollState()
     var showImagePreview by remember { mutableStateOf(false) }
+    var showPhotoActionMenu by remember { mutableStateOf(false) }
+    var editingChannelId by remember { mutableStateOf<Int?>(null) }
     val focusedChannel = channelsState[focusDecision.focusedChannelId]
         ?: ChannelMonitorUiState(id = 1, name = "次氯酸钠")
 
@@ -132,6 +144,7 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
                         channel = ch,
                         isFocused = isFocused,
                         onClick = { viewModel.onCardClicked(channelId) },
+                        onLongClick = { editingChannelId = channelId },
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (ch.active && ch.countdown.totalMax > 0) {
@@ -170,7 +183,13 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
                         contentDescription = "污水监测图像快照",
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable { showImagePreview = true },
+                            .combinedClickable(
+                                onClick = { showImagePreview = true },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showPhotoActionMenu = true
+                                }
+                            ),
                         contentScale = ContentScale.Crop
                     )
                     Button(
@@ -260,6 +279,276 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
             }
         }
     }
+
+    if (showPhotoActionMenu && displayFile != null) {
+        val file = displayFile!!
+        PhotoActionDialog(
+            onDismiss = { showPhotoActionMenu = false },
+            onShare = {
+                showPhotoActionMenu = false
+                if (!PhotoActions.sharePhoto(context, file)) {
+                    Toast.makeText(context, "无法调起系统分享", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onCopy = {
+                showPhotoActionMenu = false
+                val ok = PhotoActions.copyPhotoToClipboard(context, file)
+                Toast.makeText(
+                    context,
+                    if (ok) "已复制照片到剪贴板" else "复制照片失败",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onSave = {
+                showPhotoActionMenu = false
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        PhotoActions.savePhotoToGallery(context, file)
+                    }
+                    Toast.makeText(
+                        context,
+                        if (ok) "已保存至系统相册" else "保存至相册失败",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+
+    editingChannelId?.let { chId ->
+        val idx = (chId - 1).coerceIn(0, 2)
+        val localParams = remember(chId) { viewModel.getLocalSamplingParams() }
+        ChannelParamsDialog(
+            channelId = chId,
+            isConnected = isConnected,
+            initialDurationMin = localParams.durationMinutes[idx],
+            initialPumpSec = localParams.pumpTimeSeconds[idx],
+            onDismiss = { editingChannelId = null },
+            onSave = { durMin, pumpSec ->
+                val sent = viewModel.saveAndPublishChannelParams(chId, durMin, pumpSec)
+                editingChannelId = null
+                Toast.makeText(
+                    context,
+                    if (sent) "已保存并同步至现场设备" else "已保存至本地，当前网络未连接，暂未同步至设备",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun PhotoActionDialog(
+    onDismiss: () -> Unit,
+    onShare: () -> Unit,
+    onCopy: () -> Unit,
+    onSave: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "监测照片操作",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+                HorizontalDivider()
+                FilledTonalButton(
+                    onClick = onShare,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("📤 分享", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                FilledTonalButton(
+                    onClick = onCopy,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("📋 复制", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                FilledTonalButton(
+                    onClick = onSave,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("💾 保存", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text("取消")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelParamsDialog(
+    channelId: Int,
+    isConnected: Boolean,
+    initialDurationMin: Int,
+    initialPumpSec: Int,
+    onDismiss: () -> Unit,
+    onSave: (durationMin: Int, pumpSec: Int) -> Unit
+) {
+    val idx = (channelId - 1).coerceIn(0, 2)
+    val durRange = RelaySamplingParams.durationRangeFor(idx)
+    val (badge, name, badgeColor) = when (channelId) {
+        1 -> Triple("C1", "次氯酸钠", Color(0xFF2196F3))
+        2 -> Triple("C2", "碳源", Color(0xFF4CAF50))
+        else -> Triple("C3", "铁盐", Color(0xFFFF9800))
+    }
+
+    var durationMin by remember(channelId) {
+        mutableStateOf(RelaySamplingParams.clampDuration(idx, initialDurationMin))
+    }
+    var pumpSec by remember(channelId) {
+        mutableStateOf(initialPumpSec.coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC))
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(badgeColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Column {
+                        Text(name, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            text = "工作参数设置",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                DialogSliderSection(
+                    title = "药液卸载时长",
+                    value = durationMin,
+                    unit = "分钟",
+                    minVal = durRange.first,
+                    maxVal = durRange.last,
+                    onValueChange = { durationMin = RelaySamplingParams.clampDuration(idx, it) }
+                )
+
+                DialogSliderSection(
+                    title = "水泵运行时长",
+                    value = pumpSec,
+                    unit = "秒",
+                    minVal = RelaySamplingParams.MIN_PUMP_SEC,
+                    maxVal = RelaySamplingParams.MAX_PUMP_SEC,
+                    onValueChange = {
+                        pumpSec = it.coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC)
+                    }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消")
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSave(durationMin, pumpSec) },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (isConnected) "保存并同步" else "保存至本地",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DialogSliderSection(
+    title: String,
+    value: Int,
+    unit: String,
+    minVal: Int,
+    maxVal: Int,
+    onValueChange: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "$value $unit",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+
+        Slider(
+            value = value.coerceIn(minVal, maxVal).toFloat(),
+            onValueChange = { onValueChange(it.roundToInt()) },
+            valueRange = minVal.toFloat()..maxVal.toFloat(),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("$minVal $unit", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("$maxVal $unit", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -293,13 +582,16 @@ fun PhotoPlaceholder(onTakePhoto: () -> Unit, isTakingPhoto: Boolean) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PipeCard(
     channel: ChannelMonitorUiState,
     isFocused: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     val isActive = channel.active
     val backgroundColor = if (isActive) {
         MaterialTheme.colorScheme.primaryContainer
@@ -322,7 +614,14 @@ fun PipeCard(
         modifier = modifier
             .padding(2.dp)
             .aspectRatio(1f)
-            .clickable(onClick = onClick),
+            .clip(CardDefaults.shape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            ),
         colors = CardDefaults.cardColors(containerColor = backgroundColor),
         border = borderStroke,
         elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 4.dp else 2.dp)

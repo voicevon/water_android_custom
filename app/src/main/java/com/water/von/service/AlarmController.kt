@@ -23,6 +23,29 @@ class AlarmController(
     companion object {
         private const val TAG = "AlarmController"
         const val ALARM_CHANNEL_ID = "SewageAlarmChannel"
+
+        val CHANNEL_NAMES: Map<Int, String> = mapOf(
+            1 to "次氯酸钠",
+            2 to "碳源",
+            3 to "铁盐"
+        )
+
+        fun channelName(channelId: Int): String = CHANNEL_NAMES[channelId] ?: "通道$channelId"
+
+        /**
+         * 判断通道是否需要触发一次“来药液报警”：
+         * - 首次连接/重连基线为空 (prevStage == null) 且当前处于卸药期 (Stage 2..9)
+         * - 从空闲 (Stage 1) 或流程结束 (Stage 10) 进入卸药期 (Stage 2..9)
+         * 同一次卸药周期内 (Stage 2..9 之间流转) 不重复触发。
+         */
+        fun shouldTriggerChemicalArrival(prevStage: Int?, currentStage: Int): Boolean =
+            (prevStage == null || prevStage == 1 || prevStage == 10) && currentStage in 2..9
+
+        fun formatArrivalSpeech(channelIds: List<Int>): String {
+            val names = channelIds.distinct().sorted().map { channelName(it) }
+            if (names.isEmpty()) return ""
+            return "${names.joinToString("、")}来药了"
+        }
     }
 
     private val notificationCounter = AtomicInteger(2000)

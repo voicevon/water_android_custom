@@ -11,12 +11,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.water.von.data.AppStateRepository
 import com.water.von.ui.screens.MonitorScreen
-import com.water.von.ui.screens.RelaySettingsScreen
 import com.water.von.ui.screens.StationSettingsScreen
 
 /**
  * 用户端主容器页面 MainScreen
- * 全屏专注监控主界面（全局竖屏锁定），右上角菜单进入工作时长、站点名称与关于弹窗
+ * 全屏专注监控主界面（全局竖屏锁定），右上角菜单进入设置与关于弹窗
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,14 +94,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
                         onDismissRequest = { showMenu = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("⏱️ 工作时长") },
-                            onClick = {
-                                showMenu = false
-                                currentRoute = AppRoute.RELAY_SETTINGS
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("⚙️ 站点名称") },
+                            text = { Text("⚙️ 设置") },
                             onClick = {
                                 showMenu = false
                                 currentRoute = AppRoute.STATION_SETTINGS
@@ -110,7 +102,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text("ℹ️ 关于本系统") },
+                            text = { Text("ℹ️ 关于") },
                             onClick = {
                                 showMenu = false
                                 showAboutDialog = true
@@ -129,7 +121,6 @@ fun MainScreen(modifier: Modifier = Modifier) {
         ) {
             when (currentRoute) {
                 AppRoute.MONITOR -> MonitorScreen()
-                AppRoute.RELAY_SETTINGS -> RelaySettingsScreen()
                 AppRoute.STATION_SETTINGS -> StationSettingsScreen()
             }
         }

@@ -35,28 +35,6 @@ fun StationSettingsScreen(viewModel: StationSettingsViewModel = viewModel()) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "站点名称",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        ) {
-            Text(
-                text = "📝 站点英文名用于绑定现场设备标识，站点中文名用于顶部标题栏显示。",
-                modifier = Modifier.padding(12.dp),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-
         OutlinedTextField(
             value = config.englishName,
             onValueChange = { viewModel.setEnglishName(it) },
@@ -79,16 +57,23 @@ fun StationSettingsScreen(viewModel: StationSettingsViewModel = viewModel()) {
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+        Text(
+            text = "来药液报警",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+
         SettingSwitchRow(
-            title = "弹出通知消息框",
-            subtitle = "有异常报警时，系统是否通过通知横幅进行强提醒",
+            title = "系统通知",
+            subtitle = "检测到来药液时，弹出系统通知横幅提醒",
             checked = config.showNotificationPopup,
             onCheckedChange = { viewModel.setShowNotificationPopup(it) }
         )
 
         SettingSwitchRow(
-            title = "使用声音通知",
-            subtitle = "收到报警通知时，是否伴随铃声与语音播报",
+            title = "来药声音通知",
+            subtitle = "检测到来药液时，伴随提示音与语音播报",
             checked = config.useNotificationSound,
             onCheckedChange = { viewModel.setUseNotificationSound(it) }
         )

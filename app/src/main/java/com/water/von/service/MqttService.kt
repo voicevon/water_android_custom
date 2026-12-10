@@ -20,9 +20,11 @@ import com.water.von.data.AppPreferences
 import com.water.von.data.AppStateRepository
 import com.water.von.data.LogManager
 import com.water.von.receiver.MqttHeartbeatReceiver
+import com.water.von.utils.MqttClientIdGenerator
 import com.water.von.utils.MqttTopics
 import com.water.von.utils.PhotoDedupDecision
 import com.water.von.utils.PhotoDeduplicator
+import com.water.von.utils.PhotoWatermark
 import com.water.von.utils.RelayStatusParser
 import com.water.von.utils.SavedPhotoMeta
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +43,7 @@ import org.eclipse.paho.client.mqttv3.MqttException
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
+import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -193,10 +196,10 @@ class MqttService : Service() {
             )
             val alarmChannel = NotificationChannel(
                 AlarmController.ALARM_CHANNEL_ID,
-                "污水采集警告警报",
+                "来药液报警通知",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "接收来自现场污水采样机的警报和关键动作事件通知"
+                description = "检测到现场来药液开始卸药时发送系统通知与声音提醒"
                 enableLights(true)
                 enableVibration(true)
             }
@@ -214,9 +217,9 @@ class MqttService : Service() {
                 withShortWakeLock("von_custom:MqttConnectWakeLock") {
                     val cfg = prefs.getMqttBrokerConfig()
                     val brokerUrl = "tcp://${cfg.brokerIp}:${cfg.brokerPort}"
-                    val clientId = cfg.clientId.ifEmpty { "WaterCustom_${UUID.randomUUID().toString().take(8)}" }
+                    val clientId = MqttClientIdGenerator.generate("wst_cus", cfg.clientId)
 
-                    Log.i(TAG, "尝试连接至 MQTT Broker: $brokerUrl...")
+                    Log.i(TAG, "尝试连接至 MQTT Broker: $brokerUrl (clientId=$clientId)...")
                     isConnecting = true
                     try {
                         try {
@@ -248,6 +251,7 @@ class MqttService : Service() {
                             }
 
                             override fun connectionLost(cause: Throwable?) {
+                                lastChannelStages.clear()
                                 AppStateRepository.setConnected(false)
                                 Log.w(TAG, "MQTT 连接丢失: ${cause?.message}")
                                 if (shouldReconnect) triggerReconnection()
@@ -280,7 +284,7 @@ class MqttService : Service() {
         val client = mqttClient ?: return
         try {
             client.subscribe(MqttTopics.SYSTEM_STATUS, 1)
-            client.subscribe(MqttTopics.PHOTO_WILDCARD, 1)
+            client.subscribe(MqttTopics.PHOTO_TOPIC, 1)
             Log.i(TAG, "已成功订阅监控主题队列")
         } catch (e: Exception) {
             Log.e(TAG, "订阅主题失败: ${e.message}")
@@ -318,7 +322,7 @@ class MqttService : Service() {
         val payloadBytes = message.payload
         when {
             topic == MqttTopics.SYSTEM_STATUS -> handleSystemStatusMessage(payloadBytes)
-            topic.startsWith("water/photo/status/") -> handlePhotoMessage(topic, payloadBytes)
+            topic == MqttTopics.PHOTO_TOPIC -> handlePhotoMessage(payloadBytes)
         }
     }
 
@@ -336,7 +340,7 @@ class MqttService : Service() {
         if (client?.isConnected == true) {
             try {
                 client.subscribe(MqttTopics.SYSTEM_STATUS, 1)
-                client.subscribe(MqttTopics.PHOTO_WILDCARD, 1)
+                client.subscribe(MqttTopics.PHOTO_TOPIC, 1)
                 Log.i(TAG, "[前台刷新] 已重新订阅系统状态与照片主题，等待 Broker 下发最新 Retained 快照")
             } catch (e: Exception) {
                 Log.w(TAG, "[前台刷新] 重新订阅失败（可能半开假在线），立即触发重连: ${e.message}")
@@ -352,9 +356,8 @@ class MqttService : Service() {
         }
     }
 
-    private fun handlePhotoMessage(topic: String, payloadBytes: ByteArray) {
-        val stationName = topic.substringAfter("water/photo/status/")
-        if (stationName != AppStateRepository.stationEnglishName.value) return
+    private fun handlePhotoMessage(payloadBytes: ByteArray) {
+        val stationName = AppStateRepository.stationEnglishName.value
         if (payloadBytes.isEmpty() || payloadBytes.size > MAX_PHOTO_BYTES) return
         serviceScope.launch {
             photoMutex.withLock {
@@ -369,7 +372,13 @@ class MqttService : Service() {
                         Log.i(TAG, "收到重复 Retained 照片，复用本地文件: ${decision.relativePath}")
                     }
                     is PhotoDedupDecision.SaveNew -> {
-                        val relativePath = logManager.savePhoto(payloadBytes)
+                        val capturedAt = Date()
+                        val watermarkLines = PhotoWatermark.buildWatermarkLines(
+                            stationName = AppStateRepository.stationChineseName.value,
+                            timestampMs = capturedAt.time
+                        )
+                        val watermarkedBytes = PhotoWatermark.applyWatermark(payloadBytes, watermarkLines)
+                        val relativePath = logManager.savePhoto(watermarkedBytes, capturedAt)
                         if (relativePath.isNotEmpty()) {
                             prefs.saveLastPhotoMeta(
                                 SavedPhotoMeta(
@@ -395,14 +404,33 @@ class MqttService : Service() {
         }
         AppStateRepository.setRelaySnapshot(snapshot)
 
+        val triggeredChannels = mutableListOf<Pair<Int, String>>()
         for (channelId in 1..3) {
             val ch = snapshot.channels[channelId] ?: continue
             val prevStage = lastChannelStages[channelId]
+            if (AlarmController.shouldTriggerChemicalArrival(prevStage, ch.stage)) {
+                triggeredChannels.add(channelId to ch.remark)
+            }
             if (prevStage != ch.stage) {
                 lastChannelStages[channelId] = ch.stage
                 val waterStateText = if (ch.detected) "有水" else "无水"
                 val msgText = "通道${ch.id}（${waterStateText}）状态跳转：${ch.remark}"
                 logManager.writeLog(channel = ch.id, level = "INFO", message = msgText)
+            }
+        }
+
+        if (triggeredChannels.isNotEmpty()) {
+            val stationName = AppStateRepository.stationChineseName.value
+            for ((chId, remark) in triggeredChannels) {
+                val chName = AlarmController.channelName(chId)
+                alarmController.showAlarmNotification(
+                    title = "来药液提醒 · $stationName",
+                    text = "检测到${chName}来药（$remark）"
+                )
+            }
+            val speech = AlarmController.formatArrivalSpeech(triggeredChannels.map { it.first })
+            if (speech.isNotEmpty()) {
+                alarmController.speakAlert(speech)
             }
         }
     }

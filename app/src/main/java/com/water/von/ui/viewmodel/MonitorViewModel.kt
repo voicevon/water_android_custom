@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.water.von.data.AppPreferences
 import com.water.von.data.AppStateRepository
+import com.water.von.data.RelaySamplingParams
 import com.water.von.data.RelaySystemSnapshot
 import com.water.von.service.MqttService
 import com.water.von.utils.MqttTopics
@@ -222,15 +223,43 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _focusDecision.value = focusController.evaluate(activeIds, nowElapsedMs)
     }
 
+    fun getLocalSamplingParams(): RelaySamplingParams = prefs.getRelaySamplingParams()
+
+    /**
+     * 更新单路药液的卸载时长与水泵时长并保存至本地，
+     * 随后通过单条 JSON MQTT 消息 (water/{station}/config/params) 下发全部 6 个参数。
+     * @return 是否已连接并成功加入发送队列
+     */
+    fun saveAndPublishChannelParams(channelId: Int, durationMin: Int, pumpSec: Int): Boolean {
+        val idx = channelId - 1
+        if (idx !in 0..2) return false
+        val current = prefs.getRelaySamplingParams()
+        val durations = current.durationMinutes.toMutableList()
+        val pumps = current.pumpTimeSeconds.toMutableList()
+        durations[idx] = RelaySamplingParams.clampDuration(idx, durationMin)
+        pumps[idx] = pumpSec.coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC)
+        val updated = current.copy(durationMinutes = durations, pumpTimeSeconds = pumps)
+        prefs.saveRelaySamplingParams(updated)
+        if (!isConnected.value) return false
+
+        MqttService.publish(
+            topic = MqttTopics.CONFIG_PARAMS_TOPIC,
+            payload = updated.toConfigParamsJson(),
+            qos = 1,
+            retained = false
+        )
+        return true
+    }
+
     fun takePhoto(): Boolean {
         if (!isConnected.value || _isTakingPhoto.value) return false
         _isTakingPhoto.value = true
 
         val jsonPayload = JSONObject().apply {
-            put("site_name", AppStateRepository.stationEnglishName.value)
+            put("target", "camera")
             put("action", "capture")
         }.toString()
-        MqttService.publish(MqttTopics.CONTROL_TAKE_PHOTO, jsonPayload)
+        MqttService.publish(MqttTopics.CMD_TOPIC, jsonPayload)
 
         timeoutJob?.cancel()
         timeoutJob = viewModelScope.launch {
