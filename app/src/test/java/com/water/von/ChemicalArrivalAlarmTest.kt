@@ -11,22 +11,22 @@ class ChemicalArrivalAlarmTest {
     @Test
     fun shouldTriggerChemicalArrival_handlesInitialAndReconnectBaseline() {
         assertFalse(AlarmController.shouldTriggerChemicalArrival(null, 1))
-        for (stage in 2..9) {
+        for (stage in 2..10) {
             assertTrue(
                 "Expected initial/reconnect stage $stage to trigger",
                 AlarmController.shouldTriggerChemicalArrival(null, stage)
             )
         }
-        assertFalse(AlarmController.shouldTriggerChemicalArrival(null, 10))
+        assertFalse(AlarmController.shouldTriggerChemicalArrival(null, 11))
     }
 
     @Test
     fun shouldTriggerChemicalArrival_triggersOnceWhenEnteringActiveFromIdleOrFinished() {
         assertTrue(AlarmController.shouldTriggerChemicalArrival(1, 2))
         assertTrue(AlarmController.shouldTriggerChemicalArrival(1, 3))
-        assertTrue(AlarmController.shouldTriggerChemicalArrival(10, 2))
-        assertFalse(AlarmController.shouldTriggerChemicalArrival(1, 10))
-        assertFalse(AlarmController.shouldTriggerChemicalArrival(10, 1))
+        assertTrue(AlarmController.shouldTriggerChemicalArrival(11, 2))
+        assertFalse(AlarmController.shouldTriggerChemicalArrival(1, 11))
+        assertFalse(AlarmController.shouldTriggerChemicalArrival(11, 1))
     }
 
     @Test
@@ -34,9 +34,9 @@ class ChemicalArrivalAlarmTest {
         assertFalse(AlarmController.shouldTriggerChemicalArrival(2, 2))
         assertFalse(AlarmController.shouldTriggerChemicalArrival(2, 3))
         assertFalse(AlarmController.shouldTriggerChemicalArrival(3, 4))
-        assertFalse(AlarmController.shouldTriggerChemicalArrival(8, 9))
         assertFalse(AlarmController.shouldTriggerChemicalArrival(9, 10))
-        assertFalse(AlarmController.shouldTriggerChemicalArrival(10, 10))
+        assertFalse(AlarmController.shouldTriggerChemicalArrival(10, 11))
+        assertFalse(AlarmController.shouldTriggerChemicalArrival(11, 11))
     }
 
     @Test

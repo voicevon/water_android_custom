@@ -28,7 +28,11 @@ data class ChannelMonitorUiState(
     val stage: Int = 1,
     val stageIndex: Int = 0,
     val remark: String = "空闲等待",
-    val countdown: CountdownSpec = CountdownSpec()
+    val countdown: CountdownSpec = CountdownSpec(),
+    val hasSample: Boolean = false,
+    val sampleAgeSec: Long? = null,
+    val isSampleOverdue: Boolean = false,
+    val sampleAgeText: String = ""
 )
 
 data class FocusDecision(
@@ -194,6 +198,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
         val updated = LinkedHashMap<Int, ChannelMonitorUiState>(3)
         val activeIds = ArrayList<Int>(3)
+        val nowEpochSec = System.currentTimeMillis() / 1000L
         for (id in 1..3) {
             val ch = snapshot.channels[id]
             if (ch == null || !snapshot.hasReceivedData) {
@@ -204,6 +209,15 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                     uptimeSeconds = snapshot.uptimeSeconds,
                     localDeltaSec = localDeltaSec
                 )
+                val sampleAge = BottleStatusFormatter.computeSampleAgeSec(
+                    hasSample = ch.hasSample,
+                    lastSampleEpoch = ch.lastSampleEpoch,
+                    lastSampleAgeSec = ch.lastSampleAgeSec,
+                    localDeltaSec = localDeltaSec,
+                    nowEpochSec = nowEpochSec
+                )
+                val overdue = BottleStatusFormatter.isOverdue(sampleAge)
+                val ageText = BottleStatusFormatter.formatAgeShort(sampleAge)
                 if (ch.active) activeIds.add(id)
                 updated[id] = ChannelMonitorUiState(
                     id = id,
@@ -212,9 +226,13 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                     detected = ch.detected,
                     pumpOn = ch.pumpOn,
                     stage = ch.stage,
-                    stageIndex = (ch.stage - 1).coerceIn(0, 9),
+                    stageIndex = (ch.stage - 1).coerceIn(0, 10),
                     remark = ch.remark,
-                    countdown = spec
+                    countdown = spec,
+                    hasSample = ch.hasSample,
+                    sampleAgeSec = sampleAge,
+                    isSampleOverdue = overdue,
+                    sampleAgeText = ageText
                 )
             }
         }
@@ -245,6 +263,26 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         MqttService.publish(
             topic = MqttTopics.CONFIG_PARAMS_TOPIC,
             payload = updated.toConfigParamsJson(),
+            qos = 1,
+            retained = false
+        )
+        return true
+    }
+
+    /**
+     * 下发“标记已取瓶”指令，清空现场设备对应通道的样品瓶有样状态
+     * @return 是否已连接并成功加入发送队列
+     */
+    fun clearBottleSample(channelId: Int): Boolean {
+        if (channelId !in 1..3 || !isConnected.value) return false
+        val payload = JSONObject().apply {
+            put("target", "relay")
+            put("action", "clear_bottle")
+            put("ch", channelId)
+        }.toString()
+        MqttService.publish(
+            topic = MqttTopics.CMD_TOPIC,
+            payload = payload,
             qos = 1,
             retained = false
         )

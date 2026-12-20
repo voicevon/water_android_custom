@@ -27,7 +27,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,7 +60,7 @@ import kotlin.math.roundToInt
  * 主监控页面 MonitorScreen
  * 三段式核心监控：
  * 1. 上部：3 路独立药液卡片（支持多路同时高亮与并发独立总进度条，点击临时插队查看 10 秒）
- * 2. 中部：10 步采样流程折线步骤条（多路活跃时 3 秒自动轮播）与当前聚焦通道的泵/延时倒计时
+ * 2. 中部：11 步采样流程折线步骤条（多路活跃时 3 秒自动轮播）与当前聚焦通道的泵/延时倒计时
  * 3. 下部：污水图像快照
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -154,7 +157,7 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
             }
         }
 
-        // 2. 中部分：10步采样流程折线步骤条（支持多路 3 秒自动轮播 & 点击插队 10 秒）
+        // 2. 中部分：11步采样流程折线步骤条（支持多路 3 秒自动轮播 & 点击插队 10 秒）
         StepProgressBar(
             channel = focusedChannel,
             hasReceivedData = hasReceivedData
@@ -318,11 +321,25 @@ fun MonitorScreen(viewModel: MonitorViewModel = viewModel()) {
     editingChannelId?.let { chId ->
         val idx = (chId - 1).coerceIn(0, 2)
         val localParams = remember(chId) { viewModel.getLocalSamplingParams() }
+        val chState = channelsState[chId]
         ChannelParamsDialog(
             channelId = chId,
             isConnected = isConnected,
             initialDurationMin = localParams.durationMinutes[idx],
             initialPumpSec = localParams.pumpTimeSeconds[idx],
+            hasSample = chState?.hasSample == true,
+            isActive = chState?.active == true,
+            sampleAgeText = chState?.sampleAgeText.orEmpty(),
+            isSampleOverdue = chState?.isSampleOverdue == true,
+            onClearBottle = {
+                val sent = viewModel.clearBottleSample(chId)
+                editingChannelId = null
+                Toast.makeText(
+                    context,
+                    if (sent) "已下发已取瓶指令，等待设备确认同步" else "当前网络未连接，无法同步至设备",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             onDismiss = { editingChannelId = null },
             onSave = { durMin, pumpSec ->
                 val sent = viewModel.saveAndPublishChannelParams(chId, durMin, pumpSec)
@@ -401,6 +418,11 @@ private fun ChannelParamsDialog(
     isConnected: Boolean,
     initialDurationMin: Int,
     initialPumpSec: Int,
+    hasSample: Boolean,
+    isActive: Boolean,
+    sampleAgeText: String,
+    isSampleOverdue: Boolean,
+    onClearBottle: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (durationMin: Int, pumpSec: Int) -> Unit
 ) {
@@ -418,6 +440,7 @@ private fun ChannelParamsDialog(
     var pumpSec by remember(channelId) {
         mutableStateOf(initialPumpSec.coerceIn(RelaySamplingParams.MIN_PUMP_SEC, RelaySamplingParams.MAX_PUMP_SEC))
     }
+    var confirmClear by remember(channelId, hasSample) { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -456,6 +479,67 @@ private fun ChannelParamsDialog(
                 }
 
                 HorizontalDivider()
+
+                if (hasSample) {
+                    val bottleBg = if (isSampleOverdue) Color(0xFFFFF3E0) else Color(0xFFE0F2F1)
+                    val bottleAccent = if (isSampleOverdue) Color(0xFFE65100) else Color(0xFF00796B)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = bottleBg,
+                        border = BorderStroke(1.dp, bottleAccent.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isSampleOverdue) "🧪 瓶内有样（已超 12 小时）" else "🧪 瓶内有样",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = bottleAccent
+                                )
+                                if (sampleAgeText.isNotEmpty()) {
+                                    Text(
+                                        text = sampleAgeText,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = bottleAccent
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (!confirmClear) {
+                                        confirmClear = true
+                                    } else {
+                                        onClearBottle()
+                                    }
+                                },
+                                enabled = !isActive && isConnected,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (confirmClear) Color(0xFFD32F2F) else bottleAccent
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(38.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                val btnLabel = when {
+                                    isActive -> "采样进行中，暂不可清空"
+                                    !isConnected -> "网络未连接，无法同步清空"
+                                    confirmClear -> "再次点击确认已取瓶"
+                                    else -> "标记已取瓶（清空瓶态）"
+                                }
+                                Text(btnLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+                }
 
                 DialogSliderSection(
                     title = "药液卸载时长",
@@ -593,20 +677,27 @@ fun PipeCard(
 ) {
     val haptic = LocalHapticFeedback.current
     val isActive = channel.active
-    val backgroundColor = if (isActive) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    val hasIdleSample = !isActive && channel.hasSample
+    val isOverdueSample = hasIdleSample && channel.isSampleOverdue
+    val backgroundColor = when {
+        isActive -> MaterialTheme.colorScheme.primaryContainer
+        isOverdueSample -> Color(0xFFFFF3E0)
+        hasIdleSample -> Color(0xFFE0F2F1)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     }
     val borderStroke = when {
         isFocused -> BorderStroke(2.dp, Color(0xFFFF9800))
         isActive -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        isOverdueSample -> BorderStroke(1.dp, Color(0xFFFB8C00))
+        hasIdleSample -> BorderStroke(1.dp, Color(0xFF00897B))
         else -> null
     }
     val pipeColor = when {
         channel.pumpOn -> Color(0xFFFFB300)
         channel.detected -> Color(0xFF2196F3)
         isActive -> MaterialTheme.colorScheme.primary
+        isOverdueSample -> Color(0xFFE65100)
+        hasIdleSample -> Color(0xFF00796B)
         else -> Color.Gray
     }
 
@@ -645,6 +736,7 @@ fun PipeCard(
                         channel.pumpOn -> "⚡"
                         channel.detected -> "💧"
                         isActive -> "⏳"
+                        hasIdleSample -> "🧪"
                         else -> "⚪"
                     },
                     fontSize = 17.sp
@@ -656,14 +748,25 @@ fun PipeCard(
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    isActive -> MaterialTheme.colorScheme.onPrimaryContainer
+                    isOverdueSample -> Color(0xFFBF360C)
+                    hasIdleSample -> Color(0xFF004D40)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1
             )
             Text(
                 text = when {
-                    channel.pumpOn -> "抽样中"
+                    channel.pumpOn -> when (channel.stage) {
+                        3 -> "润管中"
+                        10 -> "排空中"
+                        else -> "抽样中"
+                    }
                     channel.detected -> "有水"
                     isActive -> "无水·阶段${channel.stage}"
+                    isOverdueSample -> if (channel.sampleAgeText.isNotEmpty()) "超时·${channel.sampleAgeText}" else "超时未取"
+                    hasIdleSample -> if (channel.sampleAgeText.isNotEmpty()) "有样·${channel.sampleAgeText}" else "瓶内有样"
                     else -> "空闲"
                 },
                 fontSize = 9.sp,
@@ -671,6 +774,8 @@ fun PipeCard(
                     channel.pumpOn -> Color(0xFFE65100)
                     channel.detected -> Color(0xFF1976D2)
                     isActive -> MaterialTheme.colorScheme.primary
+                    isOverdueSample -> Color(0xFFE65100)
+                    hasIdleSample -> Color(0xFF00796B)
                     else -> Color.Gray
                 },
                 maxLines = 1
@@ -684,8 +789,9 @@ fun StepProgressBar(
     channel: ChannelMonitorUiState,
     hasReceivedData: Boolean
 ) {
-    val steps = listOf("空闲", "待稳", "取头样", "延时", "取中样", "延时", "取尾样", "延时", "排空", "结束")
-    val yOffsets = listOf(150.dp, 100.dp, 50.dp, 100.dp, 50.dp, 100.dp, 50.dp, 100.dp, 50.dp, 150.dp)
+    val steps = listOf("空闲", "待稳", "润管", "取头样", "延时", "取中样", "延时", "取尾样", "待空", "排空", "结束")
+    val yOffsets = listOf(150.dp, 125.dp, 75.dp, 50.dp, 100.dp, 50.dp, 100.dp, 50.dp, 150.dp, 75.dp, 150.dp)
+    val pumpIndices = setOf(2, 3, 5, 7, 9)
 
     val currentIndex = if (hasReceivedData) channel.stageIndex else -1
     val density = LocalDensity.current
@@ -702,20 +808,14 @@ fun StepProgressBar(
             modifier = Modifier.padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (hasReceivedData && channel.countdown.pumpMax > 0) {
-                PumpProgressBar(
-                    countdown = channel.countdown,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(progressRowHeight)
-                )
-            } else {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(progressRowHeight)
-                )
-            }
+            PumpProgressBar(
+                stage = channel.stage,
+                countdown = channel.countdown,
+                isActive = hasReceivedData && channel.countdown.pumpMax > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(progressRowHeight)
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -729,7 +829,7 @@ fun StepProgressBar(
 
                 val stepCount = steps.size
                 val stepWidth = widthDp / stepCount
-                val nodeRadius = 14.dp
+                val nodeRadius = 12.dp
 
                 val points = steps.mapIndexed { index, _ ->
                     val x = stepWidth * index + stepWidth / 2
@@ -787,7 +887,7 @@ fun StepProgressBar(
 
                     val textColor = when {
                         isActive -> {
-                            if (index == 2 || index == 4 || index == 6 || index == 8) {
+                            if (index in pumpIndices) {
                                 Color(0xFFFFB300)
                             } else {
                                 activeColor
@@ -802,10 +902,32 @@ fun StepProgressBar(
                     val xPos = stepWidth * index + stepWidth / 2 - nodeRadius
                     val yPos = yOffsets[index]
 
+                    val bubbleTextStyle = TextStyle(
+                        fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both
+                        )
+                    )
+                    val labelTextStyle = TextStyle(
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = fontWeight,
+                        color = textColor,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both
+                        )
+                    )
+
                     Box(
                         modifier = Modifier
                             .offset(x = xPos, y = yPos)
-                            .size(28.dp)
+                            .size(24.dp)
                             .clip(RoundedCornerShape(50))
                             .background(nodeColor),
                         contentAlignment = Alignment.Center
@@ -813,50 +935,114 @@ fun StepProgressBar(
                         Text(
                             text = (index + 1).toString(),
                             color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
+                            style = bubbleTextStyle
                         )
                     }
 
-                    val textWidth = 50.dp
-                    val textXPos = stepWidth * index + stepWidth / 2 - textWidth / 2
-                    val textYPos = if (index % 2 == 0 && index != 0 && index != 9) {
-                        yPos - 35.dp
-                    } else {
-                        yPos + 32.dp
+                    val nodeDiameter = nodeRadius * 2
+                    val sideGap = 3.dp
+                    when (index) {
+                        1 -> {
+                            val rightBottomX = xPos + nodeDiameter - 1.dp
+                            val rightBottomY = yPos + nodeDiameter - 2.dp
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = rightBottomX, y = rightBottomY)
+                                    .width(32.dp)
+                                    .height(14.dp),
+                                contentAlignment = Alignment.TopStart
+                            ) {
+                                Text(
+                                    text = stepName,
+                                    style = labelTextStyle,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        2 -> {
+                            val sideWidth = (xPos - sideGap).coerceAtLeast(24.dp)
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = (xPos - sideGap - sideWidth).coerceAtLeast(0.dp), y = yPos)
+                                    .width(sideWidth)
+                                    .height(nodeDiameter),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Text(
+                                    text = stepName,
+                                    style = labelTextStyle,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        9 -> {
+                            val rightStart = xPos + nodeDiameter + sideGap
+                            val sideWidth = (widthDp - rightStart).coerceAtLeast(24.dp)
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = rightStart, y = yPos)
+                                    .width(sideWidth)
+                                    .height(nodeDiameter),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = stepName,
+                                    style = labelTextStyle,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        else -> {
+                            val textWidth = 50.dp
+                            val textXPos = stepWidth * index + stepWidth / 2 - textWidth / 2
+                            if (index in setOf(3, 5, 7)) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = textXPos, y = yPos - 18.dp)
+                                        .width(textWidth)
+                                        .height(14.dp),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    Text(
+                                        text = stepName,
+                                        style = labelTextStyle,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = textXPos, y = yPos + nodeDiameter + 4.dp)
+                                        .width(textWidth)
+                                        .height(14.dp),
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    Text(
+                                        text = stepName,
+                                        style = labelTextStyle,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
-
-                    Text(
-                        text = stepName,
-                        fontSize = 9.sp,
-                        fontWeight = fontWeight,
-                        color = textColor,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .offset(x = textXPos, y = textYPos)
-                            .width(textWidth)
-                    )
                 }
             }
 
-            if (hasReceivedData && channel.countdown.restMax > 0) {
-                Spacer(modifier = Modifier.height(8.dp))
-                RestProgressBar(
-                    channelName = channel.name,
-                    countdown = channel.countdown,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(progressRowHeight)
-                )
-            } else if (hasReceivedData && channel.countdown.pumpMax > 0) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(progressRowHeight)
-                )
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            RestProgressBar(
+                channelName = channel.name,
+                countdown = channel.countdown,
+                isActive = hasReceivedData && channel.countdown.restMax > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(progressRowHeight)
+            )
         }
     }
 }
@@ -895,36 +1081,45 @@ fun TotalSamplingProgressBar(countdown: CountdownSpec) {
 
 @Composable
 fun PumpProgressBar(
+    stage: Int,
     countdown: CountdownSpec,
+    isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val pumpMax = countdown.pumpMax
     val pumpRemaining = countdown.pumpRemaining
-    if (pumpMax > 0) {
-        val progress = pumpRemaining.toFloat() / pumpMax
-        Row(
-            modifier = modifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "⚡${pumpRemaining}/${pumpMax}秒",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFFFFB300),
-                maxLines = 1,
-                softWrap = false
-            )
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = Color(0xFFFFB300),
-                trackColor = Color.LightGray.copy(alpha = 0.3f)
-            )
-        }
+    val active = isActive && pumpMax > 0
+    val progress = if (active) (pumpRemaining.toFloat() / pumpMax).coerceIn(0f, 1f) else 0f
+    val dimTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+    val dimTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val actionLabel = when (stage) {
+        3 -> "正在润管"
+        10 -> "正在排空"
+        else -> "水泵正在取样"
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = if (active) "$actionLabel ⚡ ${pumpRemaining}/${pumpMax}秒" else "水泵正在取样 ⚡ --/--秒",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color(0xFFFFB300) else dimTextColor,
+            maxLines = 1,
+            softWrap = false
+        )
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .weight(1f)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = if (active) Color(0xFFFFB300) else Color.Transparent,
+            trackColor = if (active) Color.LightGray.copy(alpha = 0.3f) else dimTrackColor
+        )
     }
 }
 
@@ -932,42 +1127,49 @@ fun PumpProgressBar(
 fun RestProgressBar(
     channelName: String,
     countdown: CountdownSpec,
+    isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val restMax = countdown.restMax
     val restRemaining = countdown.restRemaining
-    if (restMax > 0) {
-        val progress = restRemaining.toFloat() / restMax
-        Row(
-            modifier = modifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = channelName,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-            Text(
-                text = "${SamplingCountdownCalculator.formatMinutes(restRemaining)}/${SamplingCountdownCalculator.formatMinutes(restMax)}分",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                softWrap = false
-            )
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = Color.LightGray.copy(alpha = 0.3f)
-            )
-        }
+    val active = isActive && restMax > 0
+    val progress = if (active) (restRemaining.toFloat() / restMax).coerceIn(0f, 1f) else 0f
+    val dimTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+    val dimTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = channelName,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) MaterialTheme.colorScheme.onSurface else dimTextColor,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = if (active) {
+                "正在延时 ${SamplingCountdownCalculator.formatMinutes(restRemaining)}/${SamplingCountdownCalculator.formatMinutes(restMax)}分"
+            } else {
+                "正在延时 --/--分"
+            },
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) MaterialTheme.colorScheme.primary else dimTextColor,
+            maxLines = 1,
+            softWrap = false
+        )
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .weight(1f)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+            trackColor = if (active) Color.LightGray.copy(alpha = 0.3f) else dimTrackColor
+        )
     }
 }

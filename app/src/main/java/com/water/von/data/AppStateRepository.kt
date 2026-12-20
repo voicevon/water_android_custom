@@ -17,9 +17,13 @@ data class RelayChannelSnapshot(
     val detected: Boolean = false,
     val expectedDurSec: Int = 0,
     val pumpWorkSec: Int = 10,
+    val primeWorkSec: Int = 30,
     val restTimeSec: Int = 0,
     val stageStartSec: Long = 0L,
-    val dryElapsedSec: Int = 0
+    val dryElapsedSec: Int = 0,
+    val hasSample: Boolean = false,
+    val lastSampleEpoch: Long = 0L,
+    val lastSampleAgeSec: Long = -1L
 )
 
 data class RelaySystemSnapshot(

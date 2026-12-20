@@ -34,12 +34,12 @@ class AlarmController(
 
         /**
          * 判断通道是否需要触发一次“来药液报警”：
-         * - 首次连接/重连基线为空 (prevStage == null) 且当前处于卸药期 (Stage 2..9)
-         * - 从空闲 (Stage 1) 或流程结束 (Stage 10) 进入卸药期 (Stage 2..9)
-         * 同一次卸药周期内 (Stage 2..9 之间流转) 不重复触发。
+         * - 首次连接/重连基线为空 (prevStage == null) 且当前处于卸药期 (Stage 2..10)
+         * - 从空闲 (Stage 1) 或流程结束 (Stage 11) 进入卸药期 (Stage 2..10)
+         * 同一次卸药周期内 (Stage 2..10 之间流转) 不重复触发。
          */
         fun shouldTriggerChemicalArrival(prevStage: Int?, currentStage: Int): Boolean =
-            (prevStage == null || prevStage == 1 || prevStage == 10) && currentStage in 2..9
+            (prevStage == null || prevStage == 1 || prevStage == 11) && currentStage in 2..10
 
         fun formatArrivalSpeech(channelIds: List<Int>): String {
             val names = channelIds.distinct().sorted().map { channelName(it) }
